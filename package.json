@@ -1,0 +1,11 @@
+{
+  "name": "navi-finance",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "HOST=0.0.0.0 node server.mjs"
+  }
+}

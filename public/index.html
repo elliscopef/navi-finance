@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>NAVI 管理台</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Newsreader:opsz,wght@6..72,500;6..72,600&family=Outfit:wght@380;500;640&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="mark" aria-hidden="true"></span>
+      <div>
+        <p class="eyebrow">Sui · NAVI Protocol · Admin</p>
+        <h1>管理台</h1>
+      </div>
+    </div>
+    <p class="lede">按池查看用户量、存款量、过去 24 小时活跃地址，以及最大存款地址的体量和占池比例。数字来自 NAVI MCP、开放 API 和 Sui 主网。</p>
+    <div class="top-actions">
+      <p id="stamp" class="stamp">正在读取</p>
+      <p id="scanStamp" class="stamp">存款者扫描尚未开始</p>
+      <p id="activityStamp" class="stamp">24 小时事件尚未回放</p>
+      <p id="reportStamp" class="stamp">日报尚未生成</p>
+      <button id="refresh" type="button">刷新</button>
+    </div>
+  </header>
+
+  <nav class="jump">
+    <a href="#overview">总览</a>
+    <a href="#report">日报</a>
+    <a href="#activity">24 小时</a>
+    <a href="#whales">大户</a>
+    <a href="#markets">市场</a>
+    <a href="#pools">池子</a>
+    <a href="#depositors">存款者</a>
+    <a href="#allocation">资产分配</a>
+    <a href="#vaults">Volo</a>
+    <a href="#method">口径</a>
+  </nav>
+
+  <main id="app">
+    <p class="loading">正在向 NAVI MCP 和 Sui 主网取数。</p>
+  </main>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>
