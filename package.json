@@ -7,5 +7,8 @@
   },
   "scripts": {
     "start": "HOST=0.0.0.0 node server.mjs"
+  },
+  "dependencies": {
+    "@vercel/functions": "^3.3.5"
   }
 }

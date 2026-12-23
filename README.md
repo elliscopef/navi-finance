@@ -12,7 +12,11 @@ npm start
 
 ## 公网部署
 
-这是一个需要常驻 Node 进程的服务。把仓库接到 Render 后，使用仓库里的 `render.yaml`：
+当前生产地址：https://navi-finance-dun.vercel.app
+
+Vercel 使用仓库里的 `vercel.json` 启动 `server.mjs`。缓存写在 `/tmp`。页面会请求 `/api/warm`，让 24 小时活跃、近 7 日日报和存款者扫描在函数时限内跑完。每天 UTC 12:00 还会再跑一次预热。
+
+也可以接到 Render，使用仓库里的 `render.yaml`：
 
 - Build Command: `npm install`
 - Start Command: `npm start`

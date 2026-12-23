@@ -1,0 +1,30 @@
+{
+  "services": {
+    "navi-finance": {
+      "root": ".",
+      "runtime": "node",
+      "entrypoint": "server.mjs",
+      "buildCommand": "npm install",
+      "functions": {
+        "server.mjs": {
+          "maxDuration": 300
+        }
+      }
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": {
+        "type": "service",
+        "service": "navi-finance"
+      }
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/warm",
+      "schedule": "0 12 * * *"
+    }
+  ]
+}

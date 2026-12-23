@@ -587,6 +587,29 @@ function escapeAttr(value) {
   return String(value).replace(/[&"<>]/g, (char) => ({ "&": "&amp;", '"': "&quot;", "<": "&lt;", ">": "&gt;" }[char]));
 }
 
+let warming = false;
+
+function deskBusy(data = state.data) {
+  if (!data) return true;
+  const scanBusy = data.scan?.status === "running" || data.totals?.scannedPools < data.totals?.pools;
+  const activityBusy = !data.totals?.activityReady || data.activity?.status === "running";
+  const reportBusy = data.report?.status === "running" || !(data.report?.days || []).length;
+  return Boolean(scanBusy || activityBusy || reportBusy);
+}
+
+async function warm() {
+  if (warming) return;
+  warming = true;
+  try {
+    await fetch("/api/warm", { cache: "no-store" });
+    if (deskBusy()) await load();
+  } catch {
+    // Snapshot polling still refreshes the desk if warmup is interrupted.
+  } finally {
+    warming = false;
+  }
+}
+
 async function load() {
   refresh.disabled = true;
   try {
@@ -596,6 +619,7 @@ async function load() {
     state.data = body;
     if (state.selected == null && body.pools[0]) state.selected = body.pools[0].uniqueId;
     render();
+    if (deskBusy(body)) warm();
   } catch (error) {
     stamp.textContent = "读取失败";
     app.innerHTML = `<p class="error">没有拿到 NAVI 数据：${escapeAttr(error.message)}</p>`;
@@ -607,8 +631,5 @@ async function load() {
 refresh.addEventListener("click", load);
 load();
 setInterval(() => {
-  const scanBusy = state.data?.scan?.status === "running" || state.data?.totals?.scannedPools < state.data?.totals?.pools;
-  const activityBusy = !state.data?.totals?.activityReady || state.data?.activity?.status === "running";
-  const reportBusy = state.data?.report?.status === "running" || !(state.data?.report?.days || []).length;
-  if (scanBusy || activityBusy || reportBusy) load();
+  if (deskBusy()) load();
 }, 8000);

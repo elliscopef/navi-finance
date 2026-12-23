@@ -4,12 +4,14 @@ import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("./public/", import.meta.url));
-const CACHE_DIR = fileURLToPath(new URL("./.cache/", import.meta.url));
+const ON_VERCEL = Boolean(process.env.VERCEL);
+const CACHE_DIR = ON_VERCEL ? "/tmp/navi-cache" : fileURLToPath(new URL("./.cache/", import.meta.url));
 const CACHE_FILE = join(CACHE_DIR, "depositors.json");
 const ACTIVITY_FILE = join(CACHE_DIR, "activity24h.json");
 const HISTORY_FILE = join(CACHE_DIR, "history.json");
 const PORT = Number(process.env.PORT || 4173);
-const HOST = process.env.HOST || "127.0.0.1";
+const HOST = process.env.HOST || (ON_VERCEL ? "0.0.0.0" : "127.0.0.1");
+const WARM_BUDGET_MS = ON_VERCEL ? 240_000 : 0;
 const MCP = "https://open-api.naviprotocol.io/api/mcp";
 const API = "https://open-api.naviprotocol.io/api/navi";
 const GQL = "https://graphql.mainnet.sui.io/graphql";
@@ -93,6 +95,8 @@ let historyState = {
   error: null,
 };
 let historyInflight = null;
+let waitUntilFn = () => {};
+let runtimeCache = null;
 const GQL_CONCURRENCY = 3;
 let gqlActive = 0;
 const gqlWaiters = [];
@@ -222,13 +226,62 @@ function shortAddr(address) {
   return value.length > 12 ? `${value.slice(0, 6)}…${value.slice(-4)}` : value;
 }
 
-async function loadDepositorCache() {
+async function readDiskJson(path) {
   try {
-    const raw = await readFile(CACHE_FILE, "utf8");
-    const parsed = JSON.parse(raw);
-    if (parsed?.pools) depositorCache = parsed;
+    return JSON.parse(await readFile(path, "utf8"));
   } catch {
-    depositorCache = { updatedAt: 0, pools: {} };
+    return null;
+  }
+}
+
+async function readShared(key) {
+  if (!runtimeCache) return null;
+  try {
+    return await runtimeCache.get(key);
+  } catch (error) {
+    console.error("runtime cache get failed", key, error);
+    return null;
+  }
+}
+
+async function writeShared(key, value, ttl) {
+  if (!runtimeCache) return;
+  try {
+    await runtimeCache.set(key, value, { ttl, tags: ["navi-desk"], name: key });
+  } catch (error) {
+    console.error("runtime cache set failed", key, error);
+  }
+}
+
+function mergeDepositorCaches(candidates) {
+  const merged = { updatedAt: 0, pools: {} };
+  for (const candidate of candidates) {
+    if (!candidate?.pools) continue;
+    merged.updatedAt = Math.max(merged.updatedAt, candidate.updatedAt || 0);
+    for (const [id, pool] of Object.entries(candidate.pools)) {
+      const previous = merged.pools[id];
+      if (!previous || String(pool?.scannedAt || "") >= String(previous.scannedAt || "")) {
+        merged.pools[id] = pool;
+      }
+    }
+  }
+  return merged;
+}
+
+function newestReady(candidates, isReady) {
+  return candidates
+    .filter((item) => item && isReady(item))
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0] || null;
+}
+
+async function loadDepositorCache() {
+  const merged = mergeDepositorCaches([
+    depositorCache,
+    await readDiskJson(CACHE_FILE),
+    await readShared("depositors-v2"),
+  ]);
+  if (Object.keys(merged.pools).length || !Object.keys(depositorCache.pools || {}).length) {
+    depositorCache = merged;
   }
 }
 
@@ -236,68 +289,73 @@ async function saveDepositorCache() {
   await mkdir(CACHE_DIR, { recursive: true });
   depositorCache.updatedAt = Date.now();
   await writeFile(CACHE_FILE, JSON.stringify(depositorCache));
+  await writeShared("depositors-v2", depositorCache, 6 * 60 * 60);
 }
 
 async function loadActivityCache() {
-  try {
-    const raw = await readFile(ACTIVITY_FILE, "utf8");
-    const parsed = JSON.parse(raw);
-    if (parsed?.pools) {
-      activityCache = parsed;
-      activityState = {
-        status: parsed.status || "ready",
-        startedAt: parsed.startedAt || null,
-        finishedAt: parsed.finishedAt || null,
-        error: parsed.error || null,
-      };
-    }
-  } catch {
-    activityCache = {
-      updatedAt: 0,
-      windowStart: null,
-      windowEnd: null,
-      status: "idle",
-      error: null,
-      totals: null,
-      pools: {},
+  const chosen = newestReady(
+    [activityCache, await readDiskJson(ACTIVITY_FILE), await readShared("activity-v2")],
+    (item) => item?.pools && item?.totals,
+  );
+  if (chosen) {
+    activityCache = chosen;
+    activityState = {
+      status: chosen.status || "ready",
+      startedAt: chosen.startedAt || null,
+      finishedAt: chosen.finishedAt || null,
+      error: chosen.error || null,
     };
+    return;
   }
+  if (activityCache.totals) return;
+  activityCache = {
+    updatedAt: 0,
+    windowStart: null,
+    windowEnd: null,
+    status: "idle",
+    error: null,
+    totals: null,
+    pools: {},
+  };
 }
 
 async function saveActivityCache() {
   await mkdir(CACHE_DIR, { recursive: true });
   await writeFile(ACTIVITY_FILE, JSON.stringify(activityCache));
+  await writeShared("activity-v2", activityCache, 2 * 60 * 60);
 }
 
 async function loadHistoryCache() {
-  try {
-    const raw = await readFile(HISTORY_FILE, "utf8");
-    const parsed = JSON.parse(raw);
-    if (parsed?.version === HISTORY_VERSION && Array.isArray(parsed.days)) {
-      historyCache = parsed;
-      historyState = {
-        status: parsed.status || "ready",
-        startedAt: parsed.startedAt || null,
-        finishedAt: parsed.finishedAt || null,
-        error: parsed.error || null,
-      };
-    }
-  } catch {
-    historyCache = {
-      version: HISTORY_VERSION,
-      updatedAt: 0,
-      nextRunAt: null,
-      status: "idle",
-      error: null,
-      days: [],
-      hours: [],
+  const chosen = newestReady(
+    [historyCache, await readDiskJson(HISTORY_FILE), await readShared("history-v2")],
+    (item) => item?.version === HISTORY_VERSION && Array.isArray(item.days) && item.days.length,
+  );
+  if (chosen) {
+    historyCache = chosen;
+    historyState = {
+      status: chosen.status || "ready",
+      startedAt: chosen.startedAt || null,
+      finishedAt: chosen.finishedAt || null,
+      error: chosen.error || null,
     };
+    return;
   }
+  if ((historyCache.days || []).length) return;
+  historyCache = {
+    version: HISTORY_VERSION,
+    updatedAt: 0,
+    nextRunAt: null,
+    status: "idle",
+    error: null,
+    days: [],
+    hours: [],
+  };
 }
 
 async function saveHistoryCache() {
   await mkdir(CACHE_DIR, { recursive: true });
   await writeFile(HISTORY_FILE, JSON.stringify(historyCache));
+  await writeShared("history-v2", historyCache, 36 * 60 * 60);
 }
 
 function utcDateKey(ts) {
@@ -641,12 +699,63 @@ function buildNarrative(pools, totals, markets) {
   return lines;
 }
 
+async function reloadCachesIfIdle() {
+  if (!ON_VERCEL) return;
+  await loadDepositorCache();
+  if (!activityInflight) await loadActivityCache();
+  if (!historyInflight) await loadHistoryCache();
+}
+
+function pendingJobs() {
+  return [activityInflight, historyInflight, scanInflight].filter(Boolean);
+}
+
+function keepAlive() {
+  const pending = pendingJobs();
+  if (!pending.length) return;
+  try {
+    waitUntilFn(Promise.allSettled(pending));
+  } catch (error) {
+    console.error("waitUntil failed", error);
+  }
+}
+
+function deskComplete() {
+  const scanDone = scanState.total > 0 && scanState.done >= scanState.total && scanState.status !== "running";
+  return Boolean(
+    activityReadyNow() &&
+    historyState.status === "ready" &&
+    (historyCache.days || []).length &&
+    scanDone,
+  );
+}
+
+async function warmJobs(budgetMs) {
+  const started = Date.now();
+  while (Date.now() - started < budgetMs) {
+    if (snapshotCache.body) {
+      queueActivity(snapshotCache.body.pools);
+      queueHistory(snapshotCache.body);
+      queueScan(snapshotCache.body.pools);
+    }
+    keepAlive();
+    if (deskComplete()) return;
+    const pending = pendingJobs();
+    await Promise.race([
+      pending.length ? Promise.allSettled(pending) : Promise.resolve(),
+      new Promise((resolve) => setTimeout(resolve, 1500)),
+    ]);
+  }
+}
+
 async function loadSnapshot() {
+  await reloadCachesIfIdle();
   const now = Date.now();
   if (snapshotCache.body && now - snapshotCache.at < 45_000) {
     queueScan(snapshotCache.body.pools);
     queueActivity(snapshotCache.body.pools);
     queueHistory(snapshotCache.body);
+    keepAlive();
     return decorateSnapshot(snapshotCache.body);
   }
   if (snapshotInflight) return snapshotInflight.then(decorateSnapshot);
@@ -658,7 +767,10 @@ async function loadSnapshot() {
     .finally(() => {
       snapshotInflight = null;
     });
-  return snapshotInflight.then(decorateSnapshot);
+  return snapshotInflight.then((body) => {
+    keepAlive();
+    return decorateSnapshot(body);
+  });
 }
 
 function decorateSnapshot(body) {
@@ -1364,6 +1476,12 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (url.pathname === "/api/scan") {
+      if (snapshotCache.body) {
+        queueActivity(snapshotCache.body.pools);
+        queueHistory(snapshotCache.body);
+        queueScan(snapshotCache.body.pools);
+      }
+      keepAlive();
       response.writeHead(200, {
         "content-type": "application/json; charset=utf-8",
         "cache-control": "no-store",
@@ -1377,6 +1495,8 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (url.pathname === "/api/report") {
+      if (snapshotCache.body) queueHistory(snapshotCache.body);
+      keepAlive();
       response.writeHead(200, {
         "content-type": "application/json; charset=utf-8",
         "cache-control": "no-store",
@@ -1390,6 +1510,26 @@ const server = createServer(async (request, response) => {
           days: historyCache.days || [],
           hours: historyCache.hours || [],
         },
+      }));
+      return;
+    }
+    if (url.pathname === "/api/warm") {
+      const body = await loadSnapshot();
+      await warmJobs(WARM_BUDGET_MS || 1);
+      keepAlive();
+      response.writeHead(200, {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store",
+      });
+      response.end(JSON.stringify({
+        ok: true,
+        scan: scanState,
+        activity: activityState,
+        report: {
+          ...historyState,
+          days: historyCache.days || [],
+        },
+        totals: decorateSnapshot(snapshotCache.body || body).totals,
       }));
       return;
     }
@@ -1408,6 +1548,16 @@ const server = createServer(async (request, response) => {
     response.end(JSON.stringify({ error: error.message || "request failed" }));
   }
 });
+
+if (ON_VERCEL) {
+  try {
+    const mod = await import("@vercel/functions");
+    if (typeof mod.waitUntil === "function") waitUntilFn = mod.waitUntil;
+    if (typeof mod.getCache === "function") runtimeCache = mod.getCache({ namespace: "navi-finance" });
+  } catch (error) {
+    console.error("vercel helpers unavailable", error);
+  }
+}
 
 await loadDepositorCache();
 await loadActivityCache();
